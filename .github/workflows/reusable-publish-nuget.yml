@@ -33,9 +33,11 @@ jobs:
           echo "NEEDS_NET8=false" >> $GITHUB_ENV
           echo "NEEDS_NET9=false" >> $GITHUB_ENV
           echo "NEEDS_NET10=false" >> $GITHUB_ENV
+          echo "NEEDS_NET11=false" >> $GITHUB_ENV
           
-          # Detect frameworks from all projects in SOURCE_DIR only
-          for proj in $(find $SOURCE_DIR -name '*.csproj'); do
+          # Detect frameworks from all projects in SOURCE_DIR only. Directory.Build.props is
+          # scanned too: some repos (Zonit.Extensions) set TargetFramework there, not in the csproj.
+          for proj in $(find $SOURCE_DIR -name '*.csproj' -o -name 'Directory.Build.props'); do
             echo "Analyzing project: $proj"
             
             if grep -q "net6\.0" "$proj"; then
@@ -62,6 +64,11 @@ jobs:
               echo "Found .NET 10.0 in $proj"
               echo "NEEDS_NET10=true" >> $GITHUB_ENV
             fi
+            
+            if grep -q "net11\.0" "$proj"; then
+              echo "Found .NET 11.0 in $proj"
+              echo "NEEDS_NET11=true" >> $GITHUB_ENV
+            fi
           done
           
           # Output framework detection results
@@ -71,6 +78,7 @@ jobs:
           echo "NET8: $NEEDS_NET8"
           echo "NET9: $NEEDS_NET9"
           echo "NET10: $NEEDS_NET10"
+          echo "NET11: $NEEDS_NET11"
 
       - name: Setup .NET 6.0 SDK
         if: env.NEEDS_NET6 == 'true'
@@ -102,6 +110,12 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Setup .NET 11.0 SDK
+        if: env.NEEDS_NET11 == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
       - name: Show installed .NET versions
         run: dotnet --list-sdks && dotnet --list-runtimes
 
@@ -127,6 +141,7 @@ jobs:
           if [ "$NEEDS_NET8" = "true" ]; then frameworks+=("net8.0"); fi
           if [ "$NEEDS_NET9" = "true" ]; then frameworks+=("net9.0"); fi
           if [ "$NEEDS_NET10" = "true" ]; then frameworks+=("net10.0"); fi
+          if [ "$NEEDS_NET11" = "true" ]; then frameworks+=("net11.0"); fi
           
           for proj in $(find $SOURCE_DIR -name '*.csproj'); do
             project_name=$(basename "$proj" .csproj)
