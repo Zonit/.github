@@ -27,58 +27,37 @@ jobs:
       - name: Detect .NET frameworks used in projects
         id: detect-frameworks
         run: |
-          # Initialize variables to track framework detection
-          echo "NEEDS_NET6=false" >> $GITHUB_ENV
-          echo "NEEDS_NET7=false" >> $GITHUB_ENV
-          echo "NEEDS_NET8=false" >> $GITHUB_ENV
-          echo "NEEDS_NET9=false" >> $GITHUB_ENV
-          echo "NEEDS_NET10=false" >> $GITHUB_ENV
-          echo "NEEDS_NET11=false" >> $GITHUB_ENV
-          
-          # Detect frameworks from all projects in SOURCE_DIR only. Directory.Build.props is
-          # scanned too: some repos (Zonit.Extensions) set TargetFramework there, not in the csproj.
-          for proj in $(find $SOURCE_DIR -name '*.csproj' -o -name 'Directory.Build.props'); do
-            echo "Analyzing project: $proj"
-            
-            if grep -q "net6\.0" "$proj"; then
-              echo "Found .NET 6.0 in $proj"
-              echo "NEEDS_NET6=true" >> $GITHUB_ENV
-            fi
-            
-            if grep -q "net7\.0" "$proj"; then
-              echo "Found .NET 7.0 in $proj"
-              echo "NEEDS_NET7=true" >> $GITHUB_ENV
-            fi
-            
-            if grep -q "net8\.0" "$proj"; then
-              echo "Found .NET 8.0 in $proj"
-              echo "NEEDS_NET8=true" >> $GITHUB_ENV
-            fi
-            
-            if grep -q "net9\.0" "$proj"; then
-              echo "Found .NET 9.0 in $proj"
-              echo "NEEDS_NET9=true" >> $GITHUB_ENV
-            fi
-            
-            if grep -q "net10\.0" "$proj"; then
-              echo "Found .NET 10.0 in $proj"
-              echo "NEEDS_NET10=true" >> $GITHUB_ENV
-            fi
-            
-            if grep -q "net11\.0" "$proj"; then
-              echo "Found .NET 11.0 in $proj"
-              echo "NEEDS_NET11=true" >> $GITHUB_ENV
-            fi
+          # Ask MSBuild which frameworks each project targets instead of searching the project files
+          # as text. A comment that names another framework ("the 10.x line stays on net10.0") must
+          # not count, and a TargetFramework set in Directory.Build.props must. Evaluating a project
+          # builds and restores nothing, so whichever SDK the runner already has is enough here.
+          frameworks_file="$RUNNER_TEMP/project-frameworks.txt"
+          : > "$frameworks_file"
+          for proj in $(find $SOURCE_DIR -name '*.csproj'); do
+            props=$(dotnet msbuild "$proj" -getProperty:TargetFrameworks -getProperty:TargetFramework) || {
+              echo "::error file=$proj::MSBuild could not evaluate $proj"
+              exit 1
+            }
+            props=$(echo "$props" | tr -d '\r')
+            # A multi-targeting project sets TargetFrameworks; a single-target one only TargetFramework.
+            tfms=$(echo "$props" | sed -n 's/^ *"TargetFrameworks": *"\([^"]*\)".*/\1/p')
+            [ -n "$tfms" ] || tfms=$(echo "$props" | sed -n 's/^ *"TargetFramework": *"\([^"]*\)".*/\1/p')
+            echo "$proj: ${tfms:-(none)}"
+            for tfm in ${tfms//;/ }; do
+              echo "$proj $tfm" >> "$frameworks_file"
+            done
           done
-          
-          # Output framework detection results
+          echo "FRAMEWORKS_FILE=$frameworks_file" >> $GITHUB_ENV
+
           echo "Frameworks detected:"
-          echo "NET6: $NEEDS_NET6"
-          echo "NET7: $NEEDS_NET7"
-          echo "NET8: $NEEDS_NET8"
-          echo "NET9: $NEEDS_NET9"
-          echo "NET10: $NEEDS_NET10"
-          echo "NET11: $NEEDS_NET11"
+          for v in 6 7 8 9 10 11; do
+            if grep -qE " net$v\.0(-.+)?$" "$frameworks_file"; then needs=true; else needs=false; fi
+            echo "NEEDS_NET$v=$needs" >> $GITHUB_ENV
+            echo "NET$v: $needs"
+          done
+          # A framework this workflow has no SDK setup step for (a new .NET) is reported, not skipped silently.
+          unknown=$(cut -d' ' -f2 "$frameworks_file" | grep -E '^net[0-9]+\.[0-9]' | grep -vE '^net(6|7|8|9|10|11)\.0(-.+)?$' | sort -u | tr '\n' ' ' || true)
+          if [ -n "$unknown" ]; then echo "::warning::No SDK setup step in this workflow for: $unknown"; fi
 
       - name: Setup .NET 6.0 SDK
         if: env.NEEDS_NET6 == 'true'
@@ -135,27 +114,19 @@ jobs:
 
       - name: Publish projects for each detected framework
         run: |
-          frameworks=()
-          if [ "$NEEDS_NET6" = "true" ]; then frameworks+=("net6.0"); fi
-          if [ "$NEEDS_NET7" = "true" ]; then frameworks+=("net7.0"); fi
-          if [ "$NEEDS_NET8" = "true" ]; then frameworks+=("net8.0"); fi
-          if [ "$NEEDS_NET9" = "true" ]; then frameworks+=("net9.0"); fi
-          if [ "$NEEDS_NET10" = "true" ]; then frameworks+=("net10.0"); fi
-          if [ "$NEEDS_NET11" = "true" ]; then frameworks+=("net11.0"); fi
-          
-          for proj in $(find $SOURCE_DIR -name '*.csproj'); do
+          # One "project framework" pair per line, from the detection step's MSBuild evaluation.
+          # netstandard and .NET Framework targets are libraries for other runtimes: not published.
+          mapfile -t pairs < "$FRAMEWORKS_FILE"
+          for pair in "${pairs[@]}"; do
+            proj=${pair%% *}
+            framework=${pair#* }
             project_name=$(basename "$proj" .csproj)
-            echo "Processing project: $project_name"
-            
-            for framework in "${frameworks[@]}"; do
-              # Check if this project targets this framework
-              if grep -q "$framework" "$proj"; then
-                echo "Publishing $project_name for $framework"
-                dotnet publish "$proj" --configuration Release --framework $framework --output ./publish/$project_name-$framework
-              else
-                echo "Skipping $framework for $project_name (not targeted)"
-              fi
-            done
+            if [[ ! "$framework" =~ ^net[0-9]+\.[0-9]+(-.+)?$ ]]; then
+              echo "Skipping $framework for $project_name (not a .NET target)"
+              continue
+            fi
+            echo "Publishing $project_name for $framework"
+            dotnet publish "$proj" --configuration Release --framework $framework --output ./publish/$project_name-$framework
           done
 
       - name: Pack projects in Source directory
