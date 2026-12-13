@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Detect .NET frameworks used in projects
         id: detect-frameworks
@@ -87,37 +87,37 @@ jobs:
 
       - name: Setup .NET 6.0 SDK
         if: env.NEEDS_NET6 == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '6.0.x'
 
       - name: Setup .NET 7.0 SDK
         if: env.NEEDS_NET7 == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '7.0.x'
 
       - name: Setup .NET 8.0 SDK
         if: env.NEEDS_NET8 == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
       - name: Setup .NET 9.0 SDK
         if: env.NEEDS_NET9 == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '9.0.x'
 
       - name: Setup .NET 10.0 SDK
         if: env.NEEDS_NET10 == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
       - name: Setup .NET 11.0 SDK
         if: env.NEEDS_NET11 == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.x'
 
@@ -172,7 +172,7 @@ jobs:
 
       # The release job attaches these files. Losing them costs the release its assets, never the publish.
       - name: Keep the packages for the release job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: nupkgs
@@ -215,7 +215,7 @@ jobs:
 
     steps:
       - name: Download the packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: nupkgs
           path: nupkgs
