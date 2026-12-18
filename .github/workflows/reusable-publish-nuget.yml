@@ -1,21 +1,19 @@
-name: Reusable Publish NuGet Packages
+name: Reusable Build and Pack NuGet Packages
+
+# Builds and packs the projects under source_directory and hands the .nupkg/.snupkg files to the
+# rest of the run as the "nupkgs" artifact. It pushes nothing. nuget.org Trusted Publishing accepts
+# a token only from a job defined in the workflow file its policy names, in the policy's repository,
+# so the push runs in each repository's own PublishNuGet.yml (with the actions/nuget-push action of
+# this repository), and reusable-release-nuget.yml makes the GitHub Release after it.
 
 on:
   workflow_call:
-    secrets:
-      NUGET_API_KEY:
-        required: true
     inputs:
       source_directory:
         description: 'Directory containing .NET projects'
         required: false
         default: 'Source'
         type: string
-      dry_run:
-        description: 'Build and pack, push nothing to NuGet, and print the GitHub Release the release job would create'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
   build:
@@ -170,163 +168,13 @@ jobs:
             dotnet pack "$proj" --configuration Release --no-build --output ./nupkgs
           done
 
-      # The release job attaches these files. Losing them costs the release its assets, never the publish.
-      - name: Keep the packages for the release job
+      # The push job (actions/nuget-push) and the release workflow read these files.
+      - name: Keep the packages for the push and release jobs
         uses: actions/upload-artifact@v7
-        continue-on-error: true
         with:
           name: nupkgs
           path: |
             nupkgs/*.nupkg
             nupkgs/*.snupkg
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
-
-      - name: Dry run, nothing is pushed
-        if: ${{ inputs.dry_run }}
-        run: |
-          echo "::notice::Dry run: these packages are not pushed to NuGet."
-          ls -1 ./nupkgs
-
-      - name: Publish NuGet packages
-        if: ${{ !inputs.dry_run }}
-        run: dotnet nuget push ./nupkgs/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
-
-      - name: Publish symbol packages
-        if: ${{ !inputs.dry_run }}
-        run: dotnet nuget push ./nupkgs/*.snupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json || true
-
-  # A GitHub Release for what the build job pushed: tag v{version} on the published commit, marked
-  # as a prerelease when the version has a suffix, with Docs/RELEASE-NOTES-{version}.md as its body
-  # (notes GitHub generates when the repo has no such file) and the .nupkg/.snupkg files attached.
-  # The packages are on NuGet by the time it runs, so it never fails the publish: a problem here is
-  # reported as a failed job in a successful run, and "Re-run failed jobs" makes the release later.
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TARGET_SHA: ${{ github.sha }}
-      DRY_RUN: ${{ inputs.dry_run }}
-
-    steps:
-      - name: Download the packages
-        uses: actions/download-artifact@v8
-        with:
-          name: nupkgs
-          path: nupkgs
-
-      - name: Create the GitHub Release
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          packages=(nupkgs/*.nupkg)
-          assets=(nupkgs/*.nupkg nupkgs/*.snupkg)
-          if [ ${#packages[@]} -eq 0 ]; then
-            echo "::warning::The build job left no packages, so there is no GitHub Release to make."
-            exit 0
-          fi
-
-          # Id and version from each package's nuspec: file names cannot be split, both contain dots.
-          listing=""
-          for p in "${packages[@]}"; do
-            nuspec=$(unzip -p "$p" '*.nuspec')
-            id=$(grep -oPm1 '(?<=<id>)[^<]+' <<< "$nuspec")
-            version=$(grep -oPm1 '(?<=<version>)[^<]+' <<< "$nuspec")
-            listing+="$id $version"$'\n'
-          done
-          versions=$(cut -d' ' -f2 <<< "${listing%$'\n'}" | sort -u)
-          if [ "$(wc -l <<< "$versions")" -ne 1 ]; then
-            echo "::warning::The packages do not share one version, so no single tag v{version} fits them: $(tr '\n' ' ' <<< "$versions")"
-            exit 0
-          fi
-
-          version=$versions
-          tag="v$version"
-          title="${GH_REPO#*/} $version"
-          prerelease=false
-          if [[ "$version" == *-* ]]; then prerelease=true; fi
-
-          notes_file="Docs/RELEASE-NOTES-$version.md"
-          if gh api "repos/$GH_REPO/contents/$notes_file?ref=$TARGET_SHA" -H "Accept: application/vnd.github.raw" > notes.md 2>/dev/null; then
-            notes_from="$notes_file"
-            # A release body holds at most 125,000 characters.
-            if [ "$(wc -m < notes.md)" -gt 125000 ]; then
-              echo "::warning::$notes_file is longer than a GitHub Release allows; the release links to it instead."
-              printf 'The release notes are in [%s](https://github.com/%s/blob/%s/%s).\n' "$notes_file" "$GH_REPO" "$tag" "$notes_file" > notes.md
-              notes_from="a link to $notes_file"
-            fi
-          else
-            rm -f notes.md
-            notes_from="generated by GitHub ($notes_file does not exist at this commit)"
-          fi
-
-          release_exists=false
-          if gh release view "$tag" > /dev/null 2>&1; then release_exists=true; fi
-          # The commit an existing tag points at (an annotated tag points at a tag object first).
-          tag_commit=""
-          if tag_ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
-            tag_commit=${tag_ref#* }
-            if [ "${tag_ref%% *}" = "tag" ]; then
-              tag_commit=$(gh api "repos/$GH_REPO/git/tags/$tag_commit" --jq '.object.sha')
-            fi
-          fi
-
-          if [ "$release_exists" = true ]; then
-            action="update: release $tag exists, its title and notes stay, the package files are uploaded again"
-          elif [ -n "$tag_commit" ] && [ "$tag_commit" != "$TARGET_SHA" ]; then
-            action="skip: tag $tag exists at $tag_commit, not at the published commit $TARGET_SHA"
-          elif [ -n "$tag_commit" ]; then
-            action="create: release $tag on the existing tag"
-          else
-            action="create: tag $tag on $TARGET_SHA and its release"
-          fi
-
-          {
-            if [ "$DRY_RUN" = true ]; then echo "### GitHub Release (dry run)"; else echo "### GitHub Release"; fi
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Action | $action |"
-            echo "| Tag | \`$tag\` |"
-            echo "| Commit | \`$TARGET_SHA\` |"
-            echo "| Title | $title |"
-            echo "| Prerelease | $prerelease |"
-            echo "| Notes | $notes_from |"
-            echo "| Assets | $(for a in "${assets[@]}"; do printf '`%s` ' "${a#nupkgs/}"; done) |"
-            echo
-            echo "Packages:"
-            echo
-            sed 's/^/- /' <<< "${listing%$'\n'}"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-          if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: no tag or release is created. The notes it would have:"
-            if [ -f notes.md ]; then
-              body=$(cat notes.md)
-            else
-              body=$(gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$tag" -f target_commitish="$TARGET_SHA" --jq .body)
-            fi
-            echo "$body"
-            { echo; echo "<details><summary>Notes</summary>"; echo; echo "$body"; echo; echo "</details>"; } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          case "$action" in
-            skip:*)
-              echo "::warning::No release made. Tag $tag exists at $tag_commit, not at the published commit $TARGET_SHA."
-              ;;
-            update:*)
-              gh release upload "$tag" "${assets[@]}" --clobber
-              ;;
-            create:*)
-              flags=(--target "$TARGET_SHA" --title "$title")
-              if [ "$prerelease" = true ]; then flags+=(--prerelease); fi
-              if [ -f notes.md ]; then flags+=(--notes-file notes.md); else flags+=(--generate-notes); fi
-              gh release create "$tag" "${flags[@]}" "${assets[@]}"
-              ;;
-          esac
