@@ -1,0 +1,58 @@
+name: Push NuGet packages with Trusted Publishing
+description: >-
+  Pushes the packages that reusable-publish-nuget.yml uploaded as the "nupkgs" artifact to nuget.org,
+  logging in with Trusted Publishing (GitHub OIDC, no stored API key).
+
+# Use it in a job of the repository's own PublishNuGet.yml, with permissions id-token: write.
+# nuget.org checks the token's job_workflow_ref claim: the job must be defined in the workflow file
+# the Trusted Publishing policy names (PublishNuGet.yml), in the policy's repository. A job of a
+# reusable workflow in Zonit/.github never matches, whatever the policy says. A composite action
+# runs inside the calling job, so the claim stays the caller's.
+
+inputs:
+  user:
+    description: 'nuget.org username of the account that created the Trusted Publishing policy (not the package owner organization)'
+    required: true
+  dry_run:
+    description: "'true': list the packages; no nuget.org login, nothing pushed"
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Download the packages
+      uses: actions/download-artifact@v8
+      with:
+        name: nupkgs
+        path: nupkgs
+
+    - name: Dry run, nothing is pushed
+      if: inputs.dry_run == 'true'
+      shell: bash
+      run: |
+        echo "::notice::Dry run: no nuget.org login, nothing is pushed."
+        ls -1 nupkgs
+
+    - name: Log in to nuget.org (Trusted Publishing)
+      id: login
+      if: inputs.dry_run != 'true'
+      uses: NuGet/login@v1
+      with:
+        user: ${{ inputs.user }}
+
+    # --skip-duplicate: a re-run after a partial push publishes the rest instead of failing on the first
+    # version nuget.org already has.
+    - name: Push the packages
+      if: inputs.dry_run != 'true'
+      shell: bash
+      env:
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push "nupkgs/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --no-symbols --skip-duplicate
+
+    - name: Push the symbol packages
+      if: inputs.dry_run != 'true'
+      shell: bash
+      env:
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push "nupkgs/*.snupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate || true
